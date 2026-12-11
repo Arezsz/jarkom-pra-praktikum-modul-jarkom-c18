@@ -1,0 +1,486 @@
+# Panduan Step-by-Step Praktikum Final — Jaringan Komputer (Prefix `192.193` — Kelompok C01)
+
+> **Versi Final Terverifikasi (Simulasi GNS3 Bagian A & Perangkat Fisik Bagian B)**  
+> Seluruh alamat IP (`192.193.0.0/22`), urutan aman static lease DHCP, sintaks OSPF RouterOS v7 (`passive`, `originate-default=if-installed`), solusi bentrok `openssh` Alpine Linux, `index.html` untuk **Kelompok C01**, file `.rsc` bersih siap-import untuk RouterBOARD fisik, serta catatan anti-panik saat praktikum sudah lengkap di dokumen ini.
+
+> [!WARNING]
+> **Nilai Dinamis untuk Praktikum Fisik (Bagian B) Besok**  
+> MAC address `SRV-Yan` pada perangkat fisik/VM Ubuntu **bisa berubah** bergantung pada adapter VM/laptop yang dipakai besok. Jangan langsung menempel MAC dari GNS3 ke RouterBOARD fisik!
+>
+> | Placeholder | Arti & Cara Cek Saat Praktikum | Nilai / Contoh |
+> |---|---|---|
+> | `<MAC-VM-UBUNTU>` | MAC address interface bridged VM Ubuntu `SRV-Yan` (cek `ip -br link` di VM besok) | *(isi saat Bagian B, mis. `08:00:27:ab:cd:ef`)* |
+> | `<MAC-SRV-GNS3>` | MAC address `eth0` `SRV-Yan` di GNS3 *(khusus Bagian A)* | `02:42:31:C8:C6:00` |
+> | `<KODE-KELOMPOK>` | Kode kelompok pada `index.html` | **`Kelompok C01`** *(sudah diisi)* |
+> | `<PASS-SSH>` | Password SSH di `SRV-Yan` untuk uji Policy #2 (`RhodesIsland`) | `jarkom2026` |
+
+---
+
+## Daftar Isi
+
+- [1. Ringkasan VLSM & Pemetaan IP (`192.193.0.0/22`)](#1-ringkasan-vlsm--pemetaan-ip-1921930022)
+- [2. Bagian A — Simulasi GNS3 (Status & Catatan Perbaikan)](#2-bagian-a--simulasi-gns3-status--catatan-perbaikan)
+- [3. Bagian B — Implementasi Fisik RouterBOARD & VM Ubuntu (Sesi 2 Jam)](#3-bagian-b--implementasi-fisik-routerboard--vm-ubuntu-sesi-2-jam)
+- [4. File `.rsc` Bersih Siap-Import untuk RouterBOARD Fisik](#4-file-rsc-bersih-siap-import-untuk-routerboard-fisik)
+- [5. Catatan Penting & Anti-Panik Saat Praktikum Fisik](#5-catatan-penting--anti-panik-saat-praktikum-fisik)
+- [6. Lampiran — Reset Bersih GNS3, Matriks Demo & Troubleshooting](#6-lampiran--reset-bersih-gns3-matriks-demo--troubleshooting)
+
+---
+
+## 1. Ringkasan VLSM & Pemetaan IP (`192.193.0.0/22`)
+
+### 1.1 Tabel Alokasi Subnet
+
+| Segmen | Kebutuhan Host | Prefix / Mask | Network Address | Range Host Usable | Broadcast | Pool DHCP |
+|---|---:|---|---|---|---|---|
+| **RhodesIsland** | `220` (+1 GW) | `/24` (`255.255.255.0`) | `192.193.0.0/24` | `192.193.0.1` – `192.193.0.254` | `192.193.0.255` | `192.193.0.10-192.193.0.254` |
+| **Ursus** | `150` (+1 GW) | `/24` (`255.255.255.0`) | `192.193.1.0/24` | `192.193.1.1` – `192.193.1.254` | `192.193.1.255` | `192.193.1.10-192.193.1.254` |
+| **Laterano** | `75` (+1 GW) | `/25` (`255.255.255.128`) | `192.193.2.0/25` | `192.193.2.1` – `192.193.2.126` | `192.193.2.127` | `192.193.2.10-192.193.2.126` |
+| **Yan** | `20` (+1 GW) | `/27` (`255.255.255.224`) | `192.193.2.128/27` | `192.193.2.129` – `192.193.2.158` | `192.193.2.159` | `192.193.2.136-192.193.2.158` |
+| **Backbone** | `>= 16` (`2^(3+1)`) | `/27` (`255.255.255.224`) | `192.193.2.160/27` | `192.193.2.161` – `192.193.2.190` | `192.193.2.191` | `-` |
+| **Link R1 - R3** | `2` | `/30` (`255.255.255.252`) | `192.193.2.192/30` | `192.193.2.193` – `192.193.2.194` | `192.193.2.195` | `-` |
+| **Link R2 - R3** | `2` | `/30` (`255.255.255.252`) | `192.193.2.196/30` | `192.193.2.197` – `192.193.2.198` | `192.193.2.199` | `-` |
+| **Link R1 - R2** | `2` | `/30` (`255.255.255.252`) | `192.193.2.200/30` | `192.193.2.201` – `192.193.2.202` | `192.193.2.203` | `-` |
+
+### 1.2 Pemetaan Port & IP Router
+
+| Router | `ether1` | `ether2` | `ether3` | `ether4` | `ether5` (Backbone) |
+|---|---|---|---|---|---|
+| **R1** | `192.193.0.1/24` *(RhodesIsland)* | `192.193.2.201/30` *(ke R2 `ether2`)* | `192.193.2.193/30` *(ke R3 `ether3`)* | **DHCP Client** *(NAT1 / WAN ITS)* | `192.193.2.161/27` *(ke Switch)* |
+| **R2** | *(Kosong)* | `192.193.2.202/30` *(ke R1 `ether2`)* | `192.193.2.197/30` *(ke R3 `ether2`)* | `192.193.1.1/24` *(Ursus)* | `192.193.2.162/27` *(ke Switch)* |
+| **R3** | `192.193.2.129/27` *(SRV-Yan `.130`)* | `192.193.2.198/30` *(ke R2 `ether3`)* | `192.193.2.194/30` *(ke R1 `ether3`)* | `192.193.2.1/25` *(Laterano)* | `192.193.2.163/27` *(ke Switch)* |
+
+- **Static Lease `SRV-Yan`:** `192.193.2.130/27` (Gateway `192.193.2.129`, di luar pool `.136–.158`).
+- **Laptop Manajemen #1 (Bagian B):** `192.193.2.164/27` (colok ke `SW-Backbone`, tanpa default gateway).
+
+---
+
+## 2. Bagian A — Simulasi GNS3 (Status & Catatan Perbaikan)
+
+Seluruh konfigurasi router `R1`, `R2`, `R3` pada GNS3 sudah terverifikasi. Berikut catatan perbaikan penting dari hasil eksekusi aktual:
+
+1. **Urutan Aman Static Lease `SRV-Yan`:**  
+   Buat `dhcp-yan` dalam status `disabled=yes` dulu, tambahkan static lease `192.193.2.130`, baru aktifkan (`/ip dhcp-server enable dhcp-yan`) agar `SRV-Yan` tidak menyambar IP pool `.158` dan menimbulkan duplikat lease.
+2. **Sintaks OSPF RouterOS v7:**  
+   Gunakan flag **`passive`** saja (bukan `passive=yes`) pada `/routing ospf interface-template`, dan gunakan `originate-default=if-installed` di `R1`.
+3. **Bentrok Paket `openssh` di Alpine `netics-pc` (`SRV-Yan`):**  
+   Jalankan penghapusan paket bawaan sebelum instalasi `openssh`:
+   ```sh
+   echo "nameserver 8.8.8.8" > /etc/resolv.conf
+   apk update
+   apk add bind bind-tools nginx curl
+   apk del openssh-client openssh-client-default
+   apk add openssh
+   ```
+4. **Script Persistence `/root/boot.sh` di `SRV-Yan` (GNS3):**
+   ```sh
+   cat > /root/boot.sh << 'EOF'
+   #!/bin/sh
+   sleep 3
+   if ! command -v named >/dev/null 2>&1 || ! command -v nginx >/dev/null 2>&1 || ! command -v sshd >/dev/null 2>&1; then
+       echo "nameserver 8.8.8.8" > /etc/resolv.conf
+       apk update
+       apk del openssh-client openssh-client-default 2>/dev/null
+       apk add bind bind-tools nginx openssh curl
+   fi
+   mkdir -p /var/cache/bind /run/named /var/www/netics /run/nginx /var/log/nginx
+   cp /root/index.html /var/www/netics/index.html
+   killall named nginx sshd 2>/dev/null
+   named -c /etc/bind/named.conf -u root
+   nginx
+   /usr/sbin/sshd -f /root/sshd_config
+   udhcpc -i eth0 -q
+   EOF
+   chmod +x /root/boot.sh
+   grep -qxF 'sh /root/boot.sh &' /root/init.sh 2>/dev/null || echo 'sh /root/boot.sh &' >> /root/init.sh
+   chmod +x /root/init.sh
+   ```
+5. **Penutup Bagian A:** Matikan `R1`, `R2`, `R3` dengan `/system shutdown` (`y`), lalu export GNS3 melalui **File → Export portable project** (`bzip2` level `9`).
+
+---
+
+## 3. Bagian B — Implementasi Fisik RouterBOARD & VM Ubuntu (Sesi 2 Jam)
+
+### 3.1 Persiapan & Alur Waktu
+
+- **Laptop #1 (Manajemen):** Terinstal **WinBox** terbaru, membawa 3 file `.rsc` dari Bagian 4 di bawah, serta dongle USB-to-LAN (jika laptop tidak ada port RJ45).
+- **Laptop #2 (`SRV-Yan` VM Ubuntu):** Sudah terinstal `bind9`, `bind9utils`, `nginx`, `openssh-server`, `curl`, serta `index.html` **Kelompok C01** sebelum masuk lab.
+- **Pembagian Waktu:**
+  - `00:00–00:15`: Pasang kabel fisik, cek stiker MAC RouterBOARD, reset `no-defaults=yes`.
+  - `00:15–00:35`: Set IP `ether5` Backbone (`R1–R3`) & Laptop #1 (`192.193.2.164/27`), cek MAC VM Ubuntu (`ip -br link`), import `.rsc` ke `R1`, `R2`, `R3`.
+  - `00:35–01:00`: Verifikasi `SRV-Yan` dapat `192.193.2.130`, cek BIND9/NGINX/SSH, colok kabel WAN ITS ke `R1 ether4`.
+  - `01:00–01:30`: Renew DHCP semua PC Lab (`RhodesIsland`, `Ursus`, `Laterano`), uji semua 10 item demo.
+  - `01:30–02:00`: Buffer troubleshooting & siap penilaian 30 menit.
+
+### 3.2 Reset RouterBOARD & Setup Backbone
+
+1. Hubungkan Laptop #1 ke `SW-Backbone` (Switch Mercusys), set IP statis Ethernet Laptop #1 ke **`192.193.2.164/27`** (subnet mask `255.255.255.224`, tanpa default gateway).
+2. Login ke tiap RouterBOARD lewat **WinBox (MAC Address)**, buka **New Terminal**, lalu reset bersih:
+   ```mikrotik
+   /system reset-configuration no-defaults=yes
+   ```
+3. Setelah reboot (~30 detik), login ulang via MAC Address dan pasang Identity + IP `ether5` Backbone:
+   ```mikrotik
+   # R1
+   /system identity set name=R1
+   /ip address add address=192.193.2.161/27 interface=ether5 comment="Backbone"
+
+   # R2
+   /system identity set name=R2
+   /ip address add address=192.193.2.162/27 interface=ether5 comment="Backbone"
+
+   # R3
+   /system identity set name=R3
+   /ip address add address=192.193.2.163/27 interface=ether5 comment="Backbone"
+   ```
+4. Uji `ping 192.193.2.161`, `.162`, `.163` dari Laptop #1, lalu login WinBox via **IP Backbone**.
+
+### 3.3 Cek MAC VM Ubuntu (`SRV-Yan`) & Setup Layanan
+
+1. Hubungkan port Ethernet Laptop #2 langsung ke **`R3 ether1`**.
+2. Di pengaturan VM Ubuntu: pilih **Bridged Adapter** ke interface **Ethernet fisik/USB-LAN** (bukan Wi-Fi), aktifkan **Promiscuous Mode: Allow All**, matikan adapter NAT kedua.
+3. Nyalakan VM Ubuntu dan cek MAC address aktual hari itu:
+   ```bash
+   ip -br link
+   ```
+   Catat MAC address interface Ethernet VM (`<MAC-VM-UBUNTU>`), lalu masukkan ke **`R3-final.rsc`** sebelum di-import ke `R3` (lihat Bagian 4).
+4. Setelah `R3` selesai dikonfigurasi, perbarui DHCP di VM Ubuntu:
+   ```bash
+   sudo netplan apply
+   # Jika memakai NetworkManager:
+   # sudo nmcli device reapply <nama-interface>
+   ip -br addr
+   ```
+   Pastikan mendapat **`192.193.2.130/27`**.
+
+> [!TIP]
+> **Cara Cepat Ganti MAC Static Lease di `R3` Kalau MAC VM Berubah Mendadak**  
+> Tidak perlu reset atau import ulang `R3`! Cukup jalankan di Terminal `R3`:
+> ```mikrotik
+> /ip dhcp-server lease remove [find server=dhcp-yan dynamic=yes]
+> /ip dhcp-server lease set [find address=192.193.2.130] mac-address=<MAC-BARU>
+> ```
+> Lalu jalankan `sudo netplan apply` di VM Ubuntu.
+
+### 3.4 File `index.html` Resmi (`Kelompok C01`) untuk `/var/www/netics/index.html`
+
+```html
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>www.netics.org</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: Arial, sans-serif;
+            background: #f1f5f9;
+            color: #1e293b;
+        }
+        .container {
+            max-width: 600px;
+            margin: 20px;
+            padding: 45px 35px;
+            text-align: center;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.08);
+        }
+        h1 { margin-bottom: 15px; color: #2563eb; font-size: 2rem; }
+        p { color: #64748b; line-height: 1.7; }
+        .message { margin: 25px 0; font-size: 1.1rem; color: #334155; }
+        .footer {
+            margin-top: 30px;
+            padding-top: 20px;
+            border-top: 1px solid #e2e8f0;
+            font-size: 0.9rem;
+        }
+        .highlight { font-weight: bold; color: #2563eb; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Selamat! 🎉🎉</h1>
+        <p class="message">
+            Sudah berhasil menamatkan
+            <span class="highlight">Praktikum Jarkom</span>!
+        </p>
+        <div class="footer">
+            <p>
+                Hosted on <span class="highlight">SRV-Yan</span><br>
+                <span class="highlight">Kelompok C01</span>
+            </p>
+        </div>
+    </div>
+</body>
+</html>
+```
+
+### 3.5 Konfigurasi BIND9, NGINX & SSH di VM Ubuntu
+
+```bash
+# 1. BIND9
+sudo tee /etc/bind/named.conf.options > /dev/null << 'EOF'
+options {
+    directory "/var/cache/bind";
+    listen-on { any; };
+    listen-on-v6 { none; };
+    allow-query { any; };
+    recursion yes;
+    allow-recursion { any; };
+    forwarders { 1.1.1.1; 8.8.8.8; };
+    dnssec-validation no;
+};
+EOF
+
+sudo tee /etc/bind/named.conf.local > /dev/null << 'EOF'
+zone "netics.org" {
+    type master;
+    file "/etc/bind/db.netics.org";
+};
+EOF
+
+sudo tee /etc/bind/db.netics.org > /dev/null << 'EOF'
+$TTL    86400
+@       IN      SOA     ns1.netics.org. admin.netics.org. (
+                              2026120801 ; Serial
+                              3600       ; Refresh
+                              1800       ; Retry
+                              604800     ; Expire
+                              86400 )    ; Negative Cache TTL
+;
+@       IN      NS      ns1.netics.org.
+@       IN      A       192.193.2.130
+ns1     IN      A       192.193.2.130
+www     IN      A       192.193.2.130
+EOF
+
+sudo named-checkconf
+sudo named-checkzone netics.org /etc/bind/db.netics.org
+sudo systemctl restart named || sudo systemctl restart bind9
+
+# 2. NGINX
+sudo mkdir -p /var/www/netics
+# (Pastikan /var/www/netics/index.html sudah berisi HTML Kelompok C01 di atas)
+sudo tee /etc/nginx/sites-available/netics.org > /dev/null << 'EOF'
+server {
+    listen 80 default_server;
+    server_name www.netics.org netics.org _;
+    root /var/www/netics;
+    index index.html;
+    location / { try_files $uri $uri/ =404; }
+}
+EOF
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo ln -sf /etc/nginx/sites-available/netics.org /etc/nginx/sites-enabled/netics.org
+sudo nginx -t && sudo systemctl restart nginx
+
+# 3. SSH & UFW
+sudo systemctl enable --now ssh
+sudo ufw status
+# Jika active: sudo ufw allow 53 && sudo ufw allow 80/tcp && sudo ufw allow 22/tcp
+```
+
+---
+
+## 4. File `.rsc` Bersih Siap-Import untuk RouterBOARD Fisik
+
+> [!IMPORTANT]
+> **Cara Simpan File `.rsc` di Text Editor:**
+> 1. Salin masing-masing blok di bawah ke Notepad / VS Code.
+> 2. Simpan sebagai `R1-final.rsc`, `R2-final.rsc`, dan `R3-final.rsc` dengan **Save as type: `All Files (*.*)`** dan encoding **`UTF-8` (tanpa BOM)**.
+> 3. **Khusus `R3-final.rsc`:** Ganti `<MAC-VM-UBUNTU>` dengan MAC aktual VM Ubuntu besok sebelum di-import!
+> 4. Drag-and-drop ke menu **Files** di WinBox (setelah `ether5` Backbone dipasang di Langkah 3.2), lalu jalankan `/import file-name=R1-final.rsc` (ulangi untuk `R2` dan `R3`).
+> 5. *(File `.rsc` ini sudah dibersihkan dari `/interface ethernet` khusus CHR dan tidak mengulang IP `ether5` agar tidak error saat `/import`.)*
+
+### 4.1 `R1-final.rsc`
+
+```mikrotik
+/ip dhcp-client remove [find]
+/interface list add name=WAN
+/interface list member add list=WAN interface=ether4
+
+/ip address
+add address=192.193.0.1/24 interface=ether1 comment="LAN RhodesIsland"
+add address=192.193.2.201/30 interface=ether2 comment="Link R1-R2"
+add address=192.193.2.193/30 interface=ether3 comment="Link R1-R3"
+
+/ip pool add name=pool-rhodes ranges=192.193.0.10-192.193.0.254
+/ip dhcp-server add name=dhcp-rhodes interface=ether1 address-pool=pool-rhodes lease-time=1h disabled=no
+/ip dhcp-server network add address=192.193.0.0/24 gateway=192.193.0.1 dns-server=192.193.2.130 comment="LAN RhodesIsland"
+
+/routing ospf instance add name=ospf1 version=2 router-id=1.1.1.1 originate-default=if-installed
+/routing ospf area add name=backbone area-id=0.0.0.0 instance=ospf1
+/routing ospf interface-template
+add area=backbone interfaces=ether2 type=ptp comment="Link R1-R2"
+add area=backbone interfaces=ether3 type=ptp comment="Link R1-R3"
+add area=backbone interfaces=ether1 passive comment="LAN RhodesIsland"
+add area=backbone interfaces=ether5 passive comment="Backbone"
+
+/ip dhcp-client add interface=ether4 add-default-route=yes use-peer-dns=yes disabled=no
+/ip firewall nat add chain=srcnat out-interface-list=WAN action=masquerade comment="NAT WAN ITS"
+
+/ip firewall filter
+add chain=forward connection-state=established,related action=accept comment="F: established,related"
+add chain=forward connection-state=invalid action=drop comment="F: invalid"
+```
+
+### 4.2 `R2-final.rsc`
+
+```mikrotik
+/ip dhcp-client remove [find]
+/ip address
+add address=192.193.2.202/30 interface=ether2 comment="Link R1-R2"
+add address=192.193.2.197/30 interface=ether3 comment="Link R2-R3"
+add address=192.193.1.1/24 interface=ether4 comment="LAN Ursus"
+
+/ip pool add name=pool-ursus ranges=192.193.1.10-192.193.1.254
+/ip dhcp-server add name=dhcp-ursus interface=ether4 address-pool=pool-ursus lease-time=1h disabled=no
+/ip dhcp-server network add address=192.193.1.0/24 gateway=192.193.1.1 dns-server=192.193.2.130 comment="LAN Ursus"
+
+/routing ospf instance add name=ospf1 version=2 router-id=2.2.2.2
+/routing ospf area add name=backbone area-id=0.0.0.0 instance=ospf1
+/routing ospf interface-template
+add area=backbone interfaces=ether2 type=ptp comment="Link R1-R2"
+add area=backbone interfaces=ether3 type=ptp comment="Link R2-R3"
+add area=backbone interfaces=ether4 passive comment="LAN Ursus"
+add area=backbone interfaces=ether5 passive comment="Backbone"
+
+/ip firewall filter
+add chain=forward connection-state=established,related action=accept comment="F: established,related"
+add chain=forward connection-state=invalid action=drop comment="F: invalid"
+add chain=forward src-address=192.193.0.0/24 dst-address=192.193.1.0/24 action=accept comment="F: Policy 5 RhodesIsland ke Ursus"
+add chain=forward src-address=192.193.2.0/25 dst-address=192.193.1.0/24 action=accept comment="F: Policy 5 Laterano ke Ursus"
+add chain=forward in-interface=ether4 dst-address=192.193.2.130 protocol=udp dst-port=53 action=accept comment="F: Ursus ke SRV-Yan DNS UDP"
+add chain=forward in-interface=ether4 dst-address=192.193.2.130 protocol=tcp dst-port=53,80 action=accept comment="F: Ursus ke SRV-Yan DNS TCP & HTTP"
+add chain=forward in-interface=ether4 dst-address=192.193.2.130 protocol=icmp action=accept comment="F: Ursus ke SRV-Yan ICMP"
+add chain=forward in-interface=ether4 action=drop log=yes log-prefix="DROP-URSUS: " comment="F: Drop trafik lain dari Ursus"
+```
+
+### 4.3 `R3-final.rsc` *(Ganti `<MAC-VM-UBUNTU>` Sebelum Import!)*
+
+```mikrotik
+/ip dhcp-client remove [find]
+/ip address
+add address=192.193.2.129/27 interface=ether1 comment="LAN SRV-Yan"
+add address=192.193.2.198/30 interface=ether2 comment="Link R2-R3"
+add address=192.193.2.194/30 interface=ether3 comment="Link R1-R3"
+add address=192.193.2.1/25 interface=ether4 comment="LAN Laterano"
+
+/ip pool add name=pool-laterano ranges=192.193.2.10-192.193.2.126
+/ip dhcp-server add name=dhcp-laterano interface=ether4 address-pool=pool-laterano lease-time=1h disabled=no
+/ip dhcp-server network add address=192.193.2.0/25 gateway=192.193.2.1 dns-server=192.193.2.130 comment="LAN Laterano"
+
+/ip pool add name=pool-yan ranges=192.193.2.136-192.193.2.158
+/ip dhcp-server add name=dhcp-yan interface=ether1 address-pool=pool-yan lease-time=1h disabled=yes
+/ip dhcp-server network add address=192.193.2.128/27 gateway=192.193.2.129 dns-server=192.193.2.130 comment="LAN Yan"
+/ip dhcp-server lease add server=dhcp-yan address=192.193.2.130 mac-address=<MAC-VM-UBUNTU> comment="Static Lease SRV-Yan"
+/ip dhcp-server enable dhcp-yan
+
+/routing ospf instance add name=ospf1 version=2 router-id=3.3.3.3
+/routing ospf area add name=backbone area-id=0.0.0.0 instance=ospf1
+/routing ospf interface-template
+add area=backbone interfaces=ether2 type=ptp comment="Link R2-R3"
+add area=backbone interfaces=ether3 type=ptp comment="Link R1-R3"
+add area=backbone interfaces=ether1 passive comment="LAN SRV-Yan"
+add area=backbone interfaces=ether4 passive comment="LAN Laterano"
+add area=backbone interfaces=ether5 passive comment="Backbone"
+
+/ip firewall filter
+add chain=forward connection-state=established,related action=accept comment="F: established,related"
+add chain=forward connection-state=invalid action=drop comment="F: invalid"
+add chain=forward dst-address=192.193.2.130 protocol=udp dst-port=53 action=accept comment="F: SRV-Yan DNS UDP"
+add chain=forward dst-address=192.193.2.130 protocol=tcp dst-port=53,80 action=accept comment="F: SRV-Yan DNS TCP & HTTP"
+add chain=forward dst-address=192.193.2.130 protocol=icmp action=accept comment="F: SRV-Yan ICMP"
+add chain=forward src-address=192.193.0.0/24 dst-address=192.193.2.130 protocol=tcp dst-port=22 action=accept comment="F: SRV-Yan SSH dari RhodesIsland"
+add chain=forward dst-address=192.193.2.130 action=drop log=yes log-prefix="DROP-SRVYAN: " comment="F: Drop layanan lain ke SRV-Yan"
+```
+
+---
+
+## 5. Catatan Penting & Anti-Panik Saat Praktikum Fisik
+
+### 5.1 Tips Fisik RouterBOARD & WinBox
+
+- **Jangan salah baca stiker MAC di bawah RouterBOARD:** Kalau ada 2 MAC address di stiker, **MAC bagian atas** adalah MAC Ethernet, sedangkan yang bawah untuk Wi-Fi.
+- **Tunggu ~30 detik setelah reset (`no-defaults=yes`):** WinBox memang akan otomatis putus. Buka tab **Neighbors** → klik **Refresh** → klik **MAC Address** (bukan IP) → login `admin` tanpa password. Jika muncul pop-up minta ganti password, klik **Cancel** (atau `Ctrl+C` di terminal).
+- **Kalau SSH dari Linux ke RouterBOARD ditolak (`no matching host key type`):** Tambahkan opsi algoritma RSA:
+  ```bash
+  ssh -o HostKeyAlgorithms=ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa admin@192.193.2.161
+  ```
+- **Kalau `/import .rsc` berhenti di tengah jalan:** Jangan panik! Baca baris terakhir sebelum pesan merah—biasanya karena ada IP atau nama rule yang sudah terlanjur ada. Hapus bagian yang duplikat (misal `/ip firewall filter remove [find]`) atau reset lagi `no-defaults=yes`, lalu ulangi import.
+- **Jangan pernah me-load file `.backup` dari GNS3 ke RouterBOARD fisik!** File `.backup` khusus hardware CHR dan bisa mengacaukan interface fisik RouterBOARD. Selalu pakai `.rsc`.
+
+### 5.2 Tips PC Lab (`RhodesIsland`, `Ursus`, `Laterano`) & VM Ubuntu
+
+- **Renew IP & bersihkan cache DNS di PC Lab (Windows):**
+  ```cmd
+  ipconfig /release
+  ipconfig /renew
+  ipconfig /flushdns
+  ipconfig /all
+  ```
+  Pastikan *Default Gateway* dan *DNS Servers* (`192.193.2.130`) sudah sesuai.
+- **Browser di PC Lab kadang nge-cache halaman lama / memaksa HTTPS:** Saat membuka `www.netics.org`, ketik lengkap **`http://www.netics.org`** (jangan `https://`), atau buka di **Incognito / Private Window** (atau uji cepat lewat `curl http://www.netics.org`).
+- **Kalau VM Ubuntu (`SRV-Yan`) tidak merespons DNS/HTTP/SSH dari luar:**
+  1. Cek `ip -br addr` di VM → pastikan `192.193.2.130/27` aktif dan tidak ada adapter NAT kedua.
+  2. Cek `sudo ufw status` → jika `active`, jalankan `sudo ufw disable` sementara atau allow port `53`, `80/tcp`, `22/tcp`.
+  3. Cek status service: `sudo systemctl status named nginx ssh --no-pager`.
+
+### 5.3 Cara Baca Hasil Uji Saat Demo ke Asisten
+
+- **Trafik yang di-DROP memang akan terlihat *hang* / *timeout* (diam saja):** Saat asisten meminta uji `ssh` dari `Ursus` atau `Laterano` ke `192.193.2.130` (atau `ping` dari `Ursus` ke `RhodesIsland`/`8.8.8.8`), terminal akan diam beberapa detik tanpa balasan—**itu tanda firewall bekerja dengan benar!** Tekan `Ctrl+C`, lalu langsung tunjukkan bukti di WinBox `R2`/`R3`:
+  ```mikrotik
+  /ip firewall filter print stats
+  /log print where message~"DROP-"
+  ```
+- **Saat uji SSH dari `RhodesIsland` ke `SRV-Yan`:** Begitu muncul pertanyaan `Are you sure you want to continue connecting (yes/no)?` atau prompt password, itu sudah membuktikan Policy #2 **BERHASIL** (ketik `yes` lalu masukkan password user Ubuntu).
+- **Cek cepat tanpa static route:** Jika asisten mengecek `/ip route print where static`, hasilnya **wajib kosong**; semua rute jauh harus bertanda **`DAo`** (OSPF).
+
+---
+
+## 6. Lampiran — Reset Bersih GNS3, Matriks Demo & Troubleshooting
+
+### 6.1 Cara Reset Bersih Node GNS3 (Jika Perlu Mengulang)
+
+- **Router (`R1`, `R2`, `R3`):** `/system reset-configuration no-defaults=yes` → `y`.
+- **`SRV-Yan` (`netics-pc`):**
+  ```sh
+  rm -rf /etc/bind/* /etc/nginx/http.d/default.conf /var/www/netics
+  rm -f /root/index.html /root/sshd_config /root/ssh_host_* /root/boot.sh /root/init.sh
+  echo "" > /etc/resolv.conf
+  printf "auto eth0\niface eth0 inet dhcp\n" > /etc/network/interfaces
+  ```
+- **Client (`RhodesIsland`, `Ursus`, `Laterano`):** `echo "" > /etc/resolv.conf`, lalu **Stop → Start** semua node `netics-pc`.
+
+### 6.2 Matriks Verifikasi & Demo Penilaian Asisten
+
+| No | Item Uji | Target Hasil |
+|---:|---|---|
+| 1 | Backbone (`192.193.2.161–.163`) | Laptop #1 (`192.193.2.164`) bisa ping & WinBox ke `R1`, `R2`, `R3` |
+| 2 | DHCP & Static Lease | `SRV-Yan` = `192.193.2.130/27` (static bound); PC Lab sesuai pool |
+| 3 | OSPF | `/ip route print where static` kosong; semua neighbor `Full`; LAN & `ether5` `passive` |
+| 4 | WAN ITS & NAT | `R1 ether4` bound; `RhodesIsland` & `Laterano` bisa `ping 8.8.8.8` & `nslookup google.com` |
+| 5 | DNS & Web (`netics.org`) | Semua PC Lab resolve `www.netics.org` → `192.193.2.130` dan tampil halaman **Kelompok C01** |
+| 6 | Policy #1 (Semua → `SRV-Yan`) | `Ursus` & `Laterano` bisa DNS, HTTP, ICMP ke `192.193.2.130` |
+| 7 | Policy #2 & #3 (SSH → `SRV-Yan`) | `RhodesIsland` **BERHASIL** SSH; `Ursus` & `Laterano` **DROP** |
+| 8 | Policy #4 (`Ursus` → non-`SRV-Yan`) | `Ursus` ping `RhodesIsland`, `Laterano`, `8.8.8.8` → semua **DROP** |
+| 9 | Policy #5 (`Rhodes`/`Laterano` → `Ursus`) | `RhodesIsland` & `Laterano` ping `Ursus` → **BERHASIL** |
+| 10 | Counter & Log Firewall | `/log print where message~"DROP-"` di `R2` (`DROP-URSUS:`) & `R3` (`DROP-SRVYAN:`) |
+
+### 6.3 Troubleshooting Cepat
+
+| Gejala | Penyebab | Solusi |
+|---|---|---|
+| `SRV-Yan` dapat IP `.158` (bukan `.130`) | MAC berubah / duplikat lease | Hapus lease dinamis & update MAC di `R3`: `/ip dhcp-server lease set [find address=192.193.2.130] mac-address=<MAC-BARU>`, lalu `sudo netplan apply` |
+| `dhcp-client` `ether4` status `stopped` | Kabel WAN/NAT belum tersambung (`ether4` belum `R`) | Cek colokan kabel di `R1 ether4` dan `/interface print` |
+| Error `expected end of command` di OSPF | Menulis `passive=yes` | Gunakan `passive` saja tanpa `=yes` |
+| `apk add openssh` bentrok di Alpine | Konflik `openssh-client-default` bawaan | Jalankan `apk del openssh-client openssh-client-default && apk add openssh` |
+| OSPF neighbor tidak `Full` di RouterBOARD | Sisa rule `chain=input` bawaan memblokir OSPF | Reset `no-defaults=yes`, atau izinkan `protocol=ospf` di `chain=input` |
+| Lampu LED port RouterBOARD mati | Bug LED RouterOS | `/system leds add interface=ether1 leds=led1 type=interface-activity` (s.d. `ether5`) |
